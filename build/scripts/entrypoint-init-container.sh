@@ -19,15 +19,34 @@ set -e
 version=$(cat /checode.version 2>/dev/null || true)
 if [ -z "$version" ]; then
   echo "[WARNING] /checode.version is missing or empty, checode is copied on every start"
+elif [ "$CHECODE_EXTERNAL_NODE" = "true" ]; then
+  # CHECODE_EXTERNAL_NODE=true leaves Node.js and its libraries out of the copy: the dev container
+  # provides Node.js, see entrypoint-volume.sh. The key changes with the option, so does the copy.
+  version="$version-external-node"
 fi
 if [ -z "$version" ] || [ "$(cat /checode/.checode.version 2>/dev/null)" != "$version" ]; then
   echo "[INFO] Copying checode${version:+ $version} to the volume"
   # The marker goes first and comes back last: an interrupted copy is redone on the next start
   rm -f /checode/.checode.version
   rm -rf /checode/checode-*
-  # Copy only the assemblies: /checode-* also matches the /checode-config ConfigMap mount,
-  # whose copied projection on the volume would be a stale, never-read dummy
-  cp -r /checode-linux-musl /checode-linux-libc /checode/
+  if [ "$CHECODE_EXTERNAL_NODE" = "true" ]; then
+    echo "[INFO] CHECODE_EXTERNAL_NODE is set: Node.js is not copied, the dev container must provide it"
+    for assembly in checode-linux-musl checode-linux-libc/ubi8 checode-linux-libc/ubi9; do
+      mkdir -p "/checode/$assembly"
+      for entry in "/$assembly"/* "/$assembly"/.[!.]*; do
+        case "${entry##*/}" in
+          node | ld_libs) continue ;;
+        esac
+        if [ -e "$entry" ]; then
+          cp -r "$entry" "/checode/$assembly/"
+        fi
+      done
+    done
+  else
+    # Copy only the assemblies: /checode-* also matches the /checode-config ConfigMap mount,
+    # whose copied projection on the volume would be a stale, never-read dummy
+    cp -r /checode-linux-musl /checode-linux-libc /checode/
+  fi
   if [ -n "$version" ]; then
     # A volume without a version is copied on every start: never write an empty marker
     printf '%s' "$version" > /checode/.checode.version
@@ -38,6 +57,8 @@ fi
 
 # Copy entrypoint
 cp /entrypoint-volume.sh /checode/
+# Node.js version the assemblies are built for, checked when the dev container provides Node.js
+cp /checode.node-version /checode/.checode.node-version
 # Copy remote configuration
 mkdir -p /checode/remote/data/Machine
 cp /remote/data/Machine/settings.json /checode/remote/data/Machine/
